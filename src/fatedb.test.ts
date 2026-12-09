@@ -1,9 +1,9 @@
 import { describe, expect, it } from '@effect/vitest'
 import { env } from 'cloudflare:workers'
-import { Data, Effect, Predicate } from 'effect'
+import { Data, Effect, Option, Predicate } from 'effect'
 import type FateDBService from 'fatedb/server'
 
-import { DEFAULT_GRAPH_ID } from './config.ts'
+import { DEFAULT_GRAPH_ID, FATEDB_CONSOLE_HOSTNAME, resolveConsoleConfig } from './config.ts'
 
 interface TestEnv {
   FATEDB: Service<FateDBService>
@@ -21,6 +21,45 @@ const getFateDB = (): Effect.Effect<Service<FateDBService>, MissingFateDBBinding
 
   return Effect.succeed(candidate.FATEDB)
 }
+
+describe('console and cloudflare access configuration', () => {
+  it.effect('omits console config when Access env vars are unset in local/CI builds', () =>
+    Effect.sync(() => {
+      const resolved = resolveConsoleConfig({ FATEDB_REQUIRE_CONSOLE_ACCESS: undefined })
+
+      expect(Option.isNone(resolved)).toBe(true)
+    }),
+  )
+
+  it.effect('resolves custom domain and Access config with default hostname', () =>
+    Effect.sync(() => {
+      const aud = 'a'.repeat(64)
+      const resolved = resolveConsoleConfig({
+        CLOUDFLARE_ACCESS_AUD: aud,
+        CLOUDFLARE_ACCESS_TEAM_DOMAIN: 'totto2727.cloudflareaccess.com',
+      })
+
+      expect(Option.getOrUndefined(resolved)).toStrictEqual({
+        access: {
+          aud,
+          teamDomain: 'totto2727.cloudflareaccess.com',
+        },
+        hostname: FATEDB_CONSOLE_HOSTNAME,
+      })
+    }),
+  )
+
+  it.effect('throws when production requires Access or Access variables are partially set', () =>
+    Effect.sync(() => {
+      expect(() => resolveConsoleConfig({ FATEDB_REQUIRE_CONSOLE_ACCESS: '1' })).toThrow(
+        'required for production deploy',
+      )
+      expect(() => resolveConsoleConfig({ CLOUDFLARE_ACCESS_TEAM_DOMAIN: 'totto2727.cloudflareaccess.com' })).toThrow(
+        'must be configured together',
+      )
+    }),
+  )
+})
 
 describe('fatedb default instance', () => {
   it.live('writes facts idempotently, queries via datalog, and enforces graph grants', () =>

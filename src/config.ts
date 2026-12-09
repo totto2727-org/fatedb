@@ -1,9 +1,63 @@
-import type { GraphGrants } from 'fatedb/cloudflare'
+import { Data, Option, Predicate, String } from 'effect'
+import type { ConsoleOptions, GraphGrants } from 'fatedb/cloudflare'
 
 export const FATEDB_WORKER_NAME = 'fatedb'
+export const FATEDB_CONSOLE_HOSTNAME = 'fatedb.totto2727.dev'
 export const DEFAULT_GRAPH_ID = 'default'
 
 export const defaultGrants: GraphGrants = {
   app: { [DEFAULT_GRAPH_ID]: ['read', 'write'] },
   console: { '*': ['read'] },
+}
+
+export class ConsoleAccessConfigError extends Data.TaggedError('ConsoleAccessConfigError')<{
+  message: string
+}> {}
+
+interface ConsoleEnvInput {
+  CLOUDFLARE_ACCESS_AUD?: string | undefined
+  CLOUDFLARE_ACCESS_TEAM_DOMAIN?: string | undefined
+  FATEDB_CONSOLE_HOSTNAME?: string | undefined
+  FATEDB_REQUIRE_CONSOLE_ACCESS?: string | undefined
+}
+
+const readNonEmpty = (value: string | undefined): Option.Option<string> => {
+  if (Predicate.isNullish(value)) {
+    return Option.none()
+  }
+  const trimmed = value.trim()
+  return String.isNonEmpty(trimmed) ? Option.some(trimmed) : Option.none()
+}
+
+// Resolves FateDB custom-domain console and Cloudflare Access settings from environment variables.
+// Returns Option.none() during local dev or PR CI when Access variables are unset unless
+// FATEDB_REQUIRE_CONSOLE_ACCESS=1 is set (as in production deploy).
+export const resolveConsoleConfig = (env: ConsoleEnvInput): Option.Option<ConsoleOptions> => {
+  const teamDomain = readNonEmpty(env.CLOUDFLARE_ACCESS_TEAM_DOMAIN)
+  const aud = readNonEmpty(env.CLOUDFLARE_ACCESS_AUD)
+  const requireAccess = env.FATEDB_REQUIRE_CONSOLE_ACCESS === '1'
+
+  if (Option.isNone(teamDomain) && Option.isNone(aud)) {
+    if (requireAccess) {
+      throw new ConsoleAccessConfigError({
+        message: 'CLOUDFLARE_ACCESS_TEAM_DOMAIN and CLOUDFLARE_ACCESS_AUD are required for production deploy',
+      })
+    }
+    return Option.none()
+  }
+
+  if (Option.isNone(teamDomain) || Option.isNone(aud)) {
+    throw new ConsoleAccessConfigError({
+      message: 'Both CLOUDFLARE_ACCESS_TEAM_DOMAIN and CLOUDFLARE_ACCESS_AUD must be configured together',
+    })
+  }
+
+  const hostname = Option.getOrElse(readNonEmpty(env.FATEDB_CONSOLE_HOSTNAME), () => FATEDB_CONSOLE_HOSTNAME)
+  return Option.some({
+    access: {
+      aud: aud.value,
+      teamDomain: teamDomain.value,
+    },
+    hostname,
+  })
 }
