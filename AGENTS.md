@@ -6,7 +6,7 @@ This repository hosts a self-hosted [FateDB](https://github.com/leostera/fatedb)
 
 - Use `vp run check`, `vp run test`, `vp run dev`, and `vp run ci` as the task runner entry points defined in `vite.config.ts`.
 - Keep the FateDB Worker instance configuration in `cloudflare.config.ts` and shared instance constants/grants in `src/config.ts`.
-- Keep `src/fatedb-worker.ts` as a thin re-export of `fatedb/server` so FateDB upgrades remain a version bump.
+- Keep `src/fatedb-worker.ts` minimal on top of `fatedb/server` so FateDB upgrades remain a version bump. It currently extends `FateDBService` only for the temporary `POST /api/graphs/:id/transactions` HTTP write bridge (until upstream RFD0012 support lands or a dedicated app Worker is split out).
 - Never deploy or create remote Cloudflare resources (`cf deploy`) without explicit operator approval.
 
 ## Lint and test policy

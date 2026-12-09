@@ -7,7 +7,9 @@ export const DEFAULT_GRAPH_ID = 'default'
 
 export const defaultGrants: GraphGrants = {
   app: { [DEFAULT_GRAPH_ID]: ['read', 'write'] },
-  console: { '*': ['read'] },
+  // Temporarily grant `write` to `console` for `PUT /api/graphs/:id` and the
+  // Temporary `POST /api/graphs/:id/transactions` bridge until upstream RFD0012 support lands.
+  console: { '*': ['read', 'write'] },
 }
 
 export class ConsoleAccessConfigError extends Data.TaggedError('ConsoleAccessConfigError')<{
