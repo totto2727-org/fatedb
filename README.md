@@ -36,6 +36,5 @@ Before deploying via `.github/workflows/deploy.yml` (`environment: production`),
 | Variable | `CLOUDFLARE_ACCOUNT_ID`         | Yes      | Target Cloudflare Account ID                                          |
 | Variable | `CLOUDFLARE_ACCESS_TEAM_DOMAIN` | Yes      | Cloudflare Access team domain (e.g. `<team>.cloudflareaccess.com`)    |
 | Variable | `CLOUDFLARE_ACCESS_AUD`         | Yes      | Access Application AUD tag from `infra` output `fatedbAccessAudience` |
-| Variable | `FATEDB_CONSOLE_HOSTNAME`       | No       | Optional hostname override (defaults to `fatedb.totto2727.dev`)       |
 
-In PR CI and local builds, `CLOUDFLARE_ACCESS_TEAM_DOMAIN` and `CLOUDFLARE_ACCESS_AUD` may be omitted so `vp run ci` and `cf build` pass without production values. Production deploys set `FATEDB_REQUIRE_CONSOLE_ACCESS=1` to prevent deploying without Cloudflare Access protection.
+In PR CI and local builds, `CLOUDFLARE_ACCESS_TEAM_DOMAIN` and `CLOUDFLARE_ACCESS_AUD` may be omitted so `vp run ci` and `cf build` pass without production values. Production deploys always bind the console custom domain to `fatedb.totto2727.dev` and set `FATEDB_REQUIRE_CONSOLE_ACCESS=1` to prevent deploying without Cloudflare Access protection.
