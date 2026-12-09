@@ -32,6 +32,7 @@ export default defineConfig({
     tasks: {
       check: 'vp check',
       ci: { command: '', dependsOn: ['check', 'test'] },
+      deploy: { cache: false, command: 'cf deploy' },
       dev: { cache: false, command: 'cf dev' },
       fix: 'vp check --fix',
       test: 'vp test run',
