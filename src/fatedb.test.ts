@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers'
 import { Data, Effect, Option, Predicate } from 'effect'
 import type FateDBService from 'fatedb/server'
 
-import { DEFAULT_GRAPH_ID, FATEDB_CONSOLE_HOSTNAME, resolveConsoleConfig } from './config.ts'
+import { CONSOLE_HOSTNAME, DEFAULT_GRAPH_ID, resolveConsoleConfig } from './config.ts'
 
 interface TestEnv {
   FATEDB: Service<FateDBService>
@@ -31,7 +31,7 @@ describe('console and cloudflare access configuration', () => {
     }),
   )
 
-  it.effect('resolves custom domain and Access config with default hostname', () =>
+  it.effect('resolves fixed custom domain and Access config', () =>
     Effect.sync(() => {
       const aud = 'a'.repeat(64)
       const resolved = resolveConsoleConfig({
@@ -44,7 +44,7 @@ describe('console and cloudflare access configuration', () => {
           aud,
           teamDomain: 'totto2727.cloudflareaccess.com',
         },
-        hostname: FATEDB_CONSOLE_HOSTNAME,
+        hostname: CONSOLE_HOSTNAME,
       })
     }),
   )

@@ -2,7 +2,7 @@ import { Data, Option, Predicate, String } from 'effect'
 import type { ConsoleOptions, GraphGrants } from 'fatedb/cloudflare'
 
 export const FATEDB_WORKER_NAME = 'fatedb'
-export const FATEDB_CONSOLE_HOSTNAME = 'fatedb.totto2727.dev'
+export const CONSOLE_HOSTNAME = 'fatedb.totto2727.dev'
 export const DEFAULT_GRAPH_ID = 'default'
 
 export const defaultGrants: GraphGrants = {
@@ -17,7 +17,6 @@ export class ConsoleAccessConfigError extends Data.TaggedError('ConsoleAccessCon
 interface ConsoleEnvInput {
   CLOUDFLARE_ACCESS_AUD?: string | undefined
   CLOUDFLARE_ACCESS_TEAM_DOMAIN?: string | undefined
-  FATEDB_CONSOLE_HOSTNAME?: string | undefined
   FATEDB_REQUIRE_CONSOLE_ACCESS?: string | undefined
 }
 
@@ -52,12 +51,11 @@ export const resolveConsoleConfig = (env: ConsoleEnvInput): Option.Option<Consol
     })
   }
 
-  const hostname = Option.getOrElse(readNonEmpty(env.FATEDB_CONSOLE_HOSTNAME), () => FATEDB_CONSOLE_HOSTNAME)
   return Option.some({
     access: {
       aud: aud.value,
       teamDomain: teamDomain.value,
     },
-    hostname,
+    hostname: CONSOLE_HOSTNAME,
   })
 }
