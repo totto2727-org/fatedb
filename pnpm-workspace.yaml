@@ -1,0 +1,20 @@
+packages:
+  - .
+
+catalog:
+  vite-plus: 1.9.0
+
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
+
+# Vite+ requires its matching Vite core and Vitest versions.
+overrides:
+  'vite@*': npm:@voidzero-dev/vite-plus-core@8.4.0
+  'vitest@*': 5.1.2
+
+allowBuilds:
+  core-js-pure: false
+  esbuild: true
+  vite-plus: false
+  # Miniflare's real workerd runtime validates its platform binary during installation.
+  workerd: true
