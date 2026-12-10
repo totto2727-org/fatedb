@@ -9,7 +9,7 @@ import { HttpEffect, HttpRouter } from 'effect/http'
 import FateDBService from 'fatedb/server'
 
 import { isUnknownRecord } from './console-access.ts'
-import { FateDBWorkerContext, maxRequestBodySizeLayer, WriteBridgeRoutes } from './write-bridge.ts'
+import { FateDBWorkerContext, WriteBridgeRoutes } from './write-bridge.ts'
 
 export {
   CodemodeApi,
@@ -30,9 +30,8 @@ const hasServiceBindingProps = (props: unknown): boolean =>
  *
  * Exposes `PUT /api/graphs/:id` and `POST /api/graphs/:id/transactions` under `clientId: "app"`
  * using Effect `HttpRouter` + `Schema` and Cloudflare Workers native `ctx.access`, while
- * keeping `console` read-only. In production `access` mode, only Cloudflare Access service tokens
- * (`viewer.kind === "service"`) may call these write endpoints; human browser sessions
- * (`viewer.kind === "person"`) are refused with 403.
+ * keeping `console` read-only. Only Cloudflare Access service tokens (`viewer.kind === "service"`)
+ * may call these write endpoints; human browser sessions (`viewer.kind === "person"`) are refused with 403.
  */
 class FateDBWorker extends FateDBService {
   // oxlint-disable-next-line typescript/promise-function-async -- WorkerEntrypoint.fetch returns the WebHandler Promise directly.
@@ -46,13 +45,10 @@ class FateDBWorker extends FateDBService {
       delegate: async (incoming) => super.fetch(incoming),
       env: this.env,
       rawRequest: request,
-    }).pipe(
-      // oxlint-disable-next-line rules/no-effect-provide -- Worker fetch composition root merges MaxBodySize into FateDBWorkerContext.
-      Layer.provideMerge(maxRequestBodySizeLayer),
-    )
+    })
 
     const routes = WriteBridgeRoutes.pipe(
-      // oxlint-disable-next-line rules/no-effect-provide -- Worker fetch composition root provides WorkerContext and MaxBodySize to HttpRouter.
+      // oxlint-disable-next-line rules/no-effect-provide -- Worker fetch composition root provides WorkerContext to HttpRouter.
       HttpRouter.provideRequest(requestLayer),
     )
 
