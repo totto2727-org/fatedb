@@ -37,6 +37,10 @@ export default defineConfig({
         props: { clientId: 'app' },
         worker: FATEDB_WORKER_NAME,
       }),
+      FATEDB_CONSOLE: bindings.worker({
+        props: { clientId: 'console' },
+        worker: FATEDB_WORKER_NAME,
+      }),
       PARTITIONS: bindings.durableObject({ exportName: 'FatePartitionDO', worker: FATEDB_WORKER_NAME }),
       PROJECTIONS: bindings.durableObject({ exportName: 'FateProjectionDO', worker: FATEDB_WORKER_NAME }),
       ROOTS: bindings.durableObject({ exportName: 'FateGraphControlDO', worker: FATEDB_WORKER_NAME }),

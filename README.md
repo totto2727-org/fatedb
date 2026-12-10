@@ -5,9 +5,10 @@ A self-hosted [FateDB](https://github.com/leostera/fatedb) (`0.12.0`) semantic g
 ## Structure
 
 - `cloudflare.config.ts`: FateDB Worker instance definition (`fatedb({ name, entrypoint, grants, console })`).
-- `src/fatedb-worker.ts`: Extends `FateDBService` from `fatedb/server` with a temporary HTTP write bridge (`POST /api/graphs/:id/transactions`) and delegates all other routes to `super.fetch`.
-- `src/console-access.ts`: Cloudflare Access RS256 JWKS verification, hostname check, `local-dev` loopback guard, and cross-site write protection shared with the temporary write bridge.
-- `src/config.ts`: Instance name, default graph grants (`console` temporarily includes `write`), and Cloudflare Access / custom domain resolver (`resolveConsoleConfig`).
+- `src/fatedb-worker.ts`: Thin `FateDBService` subclass wiring Effect `HttpRouter` (`src/write-bridge.ts`) into `fetch` via `Layer.provideMerge` and `HttpEffect.toWebHandler`.
+- `src/write-bridge.ts`: Declarative Effect `HttpRouter` + `Schema` routes for the temporary service-token-only HTTP write bridge (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions` under `app` permissions) and fallback delegation to `super.fetch`.
+- `src/console-access.ts`: Cloudflare Workers native `ctx.access` verification (`aud` matching and Service Token vs human session classification via `ctx.access.getIdentity()`), hostname check, `local-dev` loopback guard, and cross-site write protection.
+- `src/config.ts`: Instance name, default graph grants (`app: { '*': ['read', 'write'] }`, `console: { '*': ['read'] }`), and Cloudflare Access / custom domain resolver (`resolveConsoleConfig`).
 - `vite.config.ts` / `vitest.config.ts`: Vite+ toolchain (`@totto2727/oxlint/preset/application`), `fatedb/vite`, and `fatedb/vitest` smoke tests.
 
 ## Local development and verification
@@ -40,14 +41,19 @@ Before deploying via `.github/workflows/deploy.yml` (`environment: production`),
 
 In PR CI and local builds, `CLOUDFLARE_ACCESS_TEAM_DOMAIN` and `CLOUDFLARE_ACCESS_AUD` may be omitted so `vp run ci` and `cf build` pass without production values. Production deploys always bind the console custom domain to `fatedb.totto2727.dev` and set `FATEDB_REQUIRE_CONSOLE_ACCESS=1` to prevent deploying without Cloudflare Access protection.
 
-## Temporary HTTP write API (`POST /api/graphs/:id/transactions`)
+## Temporary HTTP write API (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions`)
 
-> **Temporary bridge**: Upstream FateDB currently keeps the console `/api` and `/mcp` read-only (except `PUT /api/graphs/:id`) while fact writes (`transact`) are Workers RPC only (RFD0012 Open). Until upstream adds an HTTP write endpoint or a dedicated application Worker is split out, `src/fatedb-worker.ts` exposes a temporary write bridge on the console hostname:
+> **Temporary bridge**: Upstream FateDB currently keeps the console `/api` and `/mcp` read-only (except `PUT /api/graphs/:id` when `console` has write grants) while fact writes (`transact`) are Workers RPC only (RFD0012 Open). Until upstream adds an HTTP write endpoint or a dedicated application Worker is split out, `src/fatedb-worker.ts` exposes a temporary write bridge on the console hostname while keeping `console` strictly read-only (`console: { '*': ['read'] }`) and executing writes under `app` (`app: { '*': ['read', 'write'] }`):
 
-- Endpoint: `POST https://fatedb.totto2727.dev/api/graphs/:id/transactions`
-- Authentication: Enforces the same Cloudflare Access RS256 JWT + JWKS + `aud` + `teamDomain` + console `hostname` + cross-site write (`Origin` / `Sec-Fetch-Site`) checks as the FateDB console (`local-dev` mode restricts access to loopback hosts). Both interactive user tokens (`email`) and Cloudflare Access service tokens (`common_name`) are accepted.
-- Request body (JSON, up to 1,000 facts / 1 MB): `{ facts: FactInput[], clientRequestToken?: string, readToken?: string }`
-- Responses:
+- Endpoints:
+  - `PUT https://fatedb.totto2727.dev/api/graphs/:id` (graph creation under `app` permissions)
+  - `POST https://fatedb.totto2727.dev/api/graphs/:id/transactions` (fact writes under `app` permissions)
+- Authentication & Authorization:
+  - Uses Cloudflare Workers native `ctx.access` (`ctx.access.aud` matched against `CONSOLE.aud` and `await ctx.access.getIdentity()`), console `hostname` validation, and cross-site write (`Origin` / `Sec-Fetch-Site`) rejection. Requests without `ctx.access` are refused with `401`.
+  - In production `access` mode, only Cloudflare Access Service Tokens (`non_identity` / `viewer.kind === 'service'`) are permitted to call write endpoints; human browser sessions (`viewer.kind === 'person'`) are rejected with `403`.
+  - In `local-dev` mode, access is restricted to loopback hosts.
+- Transaction request body (JSON, up to 1,000 facts / 1 MB): `{ facts: FactInput[], clientRequestToken?: string, readToken?: string }`
+- Transaction responses:
   - `200 OK`: `{ txId, readToken, replayed }`
   - `400` (`invalid`), `403` (`denied`), `409` (`conflict`), `413` (`too-large`), `503` (`unavailable`)
-- All other paths (`GET /api/*`, `PUT /api/graphs/:id`, `POST /api/graphs/:id/query`, `/mcp`, console UI) are delegated directly to `FateDBService.prototype.fetch`.
+- All other paths (`GET /api/*`, `POST /api/graphs/:id/query`, `/mcp`, console UI) are delegated directly to `FateDBService.prototype.fetch`.
