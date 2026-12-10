@@ -4,19 +4,10 @@ const HTTP_UNAUTHORIZED = 401
 const HTTP_FORBIDDEN = 403
 
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
-const HostnameSchema = Schema.String.check(
-  Schema.isPattern(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u),
-)
-const TeamDomainSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9-]+\.cloudflareaccess\.com$/u))
-const AudSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))
 
 export const ConsoleBindingConfigSchema = Schema.Struct({
-  aud: AudSchema,
-  bucket: Schema.String,
-  clientId: Schema.String,
-  hostname: HostnameSchema,
-  name: Schema.String,
-  teamDomain: TeamDomainSchema,
+  aud: NonEmptyString,
+  hostname: NonEmptyString,
 })
 
 export type ConsoleBindingConfig = typeof ConsoleBindingConfigSchema.Type

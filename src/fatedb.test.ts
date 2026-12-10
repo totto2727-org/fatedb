@@ -208,11 +208,7 @@ describe('console and cloudflare access configuration', () => {
       const config = Option.getOrThrow(
         decodeConsoleConfig({
           aud: TEST_ACCESS_AUD,
-          bucket: 'fatedb-index',
-          clientId: 'console',
           hostname: CONSOLE_HOSTNAME,
-          name: 'fatedb',
-          teamDomain: TEST_ACCESS_TEAM_DOMAIN,
         }),
       )
       const serviceViewer = yield* authenticateConsoleRequest(config, createAccessContext(TEST_ACCESS_AUD, undefined))

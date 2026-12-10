@@ -5,8 +5,7 @@ import FateDBService, { ensureDevBootstrap } from 'fatedb/server'
 import type { GraphWriteOptions, ServiceEnv } from 'fatedb/server'
 
 import { WRITE_BRIDGE_CLIENT_ID } from './config.ts'
-import { authenticateConsoleRequest, decodeConsoleConfig, isCrossSiteWrite } from './console-access.ts'
-import type { ConsoleBindingConfig } from './console-access.ts'
+import { authenticateConsoleRequest, decodeConsoleConfig, isCrossSiteWrite, isUnknownRecord } from './console-access.ts'
 import {
   fromWriteFailure,
   HTTP_STATUS,
@@ -51,59 +50,55 @@ const createServiceContext = (ctx: ExecutionContext, clientId: string): Executio
     },
   })
 
-const authorizeWriteBridge: Effect.Effect<ConsoleBindingConfig, WriteBridgeError, FateDBWorkerContext> = Effect.gen(
-  function* () {
-    const { ctx, env, rawRequest } = yield* FateDBWorkerContext
-    yield* Effect.promise(async () => ensureDevBootstrap(env))
+const authorizeWriteBridge: Effect.Effect<void, WriteBridgeError, FateDBWorkerContext> = Effect.gen(function* () {
+  const { ctx, env, rawRequest } = yield* FateDBWorkerContext
+  yield* Effect.promise(async () => ensureDevBootstrap(env))
 
-    const configOption = decodeConsoleConfig(env.CONSOLE)
-    if (Option.isNone(configOption)) {
-      return yield* Effect.fail(plainTextError(HTTP_STATUS.NOT_FOUND, 'Not found'))
-    }
-    const config = configOption.value
+  const configOption = decodeConsoleConfig(env.CONSOLE)
+  if (Option.isNone(configOption)) {
+    yield* Effect.fail(plainTextError(HTTP_STATUS.NOT_FOUND, 'Not found'))
+    return
+  }
+  const config = configOption.value
 
-    if (new URL(rawRequest.url).hostname !== config.hostname) {
-      return yield* Effect.fail(plainTextError(HTTP_STATUS.NOT_FOUND, 'Not found'))
-    }
+  if (new URL(rawRequest.url).hostname !== config.hostname) {
+    yield* Effect.fail(plainTextError(HTTP_STATUS.NOT_FOUND, 'Not found'))
+    return
+  }
 
-    const viewer = yield* authenticateConsoleRequest(config, ctx.access).pipe(
-      Effect.mapError((denied) => plainTextError(denied.status, denied.reason)),
-    )
+  const viewer = yield* authenticateConsoleRequest(config, ctx.access).pipe(
+    Effect.mapError((denied) => plainTextError(denied.status, denied.reason)),
+  )
 
-    if (viewer.kind !== 'service') {
-      return yield* Effect.fail(
-        plainTextError(HTTP_STATUS.FORBIDDEN, 'HTTP writes require a Cloudflare Access service token'),
-      )
-    }
+  if (viewer.kind !== 'service') {
+    yield* Effect.fail(plainTextError(HTTP_STATUS.FORBIDDEN, 'HTTP writes require a Cloudflare Access service token'))
+    return
+  }
 
-    if (isCrossSiteWrite(rawRequest)) {
-      return yield* Effect.fail(plainTextError(HTTP_STATUS.FORBIDDEN, 'Cross-site writes are refused'))
-    }
-
-    return config
-  },
-)
+  if (isCrossSiteWrite(rawRequest)) {
+    yield* Effect.fail(plainTextError(HTTP_STATUS.FORBIDDEN, 'Cross-site writes are refused'))
+  }
+})
 
 const withErrorBoundary = <R>(
   effect: Effect.Effect<HttpServerResponse.HttpServerResponse, WriteBridgeError, R>,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, never, R> =>
   effect.pipe(Effect.catchTag('WriteBridgeError', (failure) => Effect.succeed(renderWriteBridgeError(failure))))
 
-const buildAppConsoleEnv = (env: ServiceEnv, config: ConsoleBindingConfig): ServiceEnv => ({
+const buildAppConsoleEnv = (env: ServiceEnv): ServiceEnv => ({
   ...env,
   CONSOLE: {
-    bucket: config.bucket,
+    ...(isUnknownRecord(env.CONSOLE) ? env.CONSOLE : undefined),
     clientId: WRITE_BRIDGE_CLIENT_ID,
     hostname: 'localhost',
     mode: 'local-dev',
-    name: config.name,
   },
 })
 
 const handleCreateGraph = withErrorBoundary(
   Effect.gen(function* () {
     const { ctx, env, rawRequest } = yield* FateDBWorkerContext
-    const config = yield* authorizeWriteBridge
+    yield* authorizeWriteBridge
     const url = new URL(rawRequest.url)
     const contentType = rawRequest.headers.get('content-type')
     const internalRequest = new Request(`http://localhost${url.pathname}${url.search}`, {
@@ -112,7 +107,7 @@ const handleCreateGraph = withErrorBoundary(
       method: 'PUT',
     })
     const response = yield* Effect.promise(async () =>
-      new FateDBService(ctx, buildAppConsoleEnv(env, config)).fetch(internalRequest),
+      new FateDBService(ctx, buildAppConsoleEnv(env)).fetch(internalRequest),
     )
     return HttpServerResponse.fromWeb(response)
   }),
