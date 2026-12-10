@@ -6,7 +6,7 @@ import type FateDBService from 'fatedb/server'
 import type { ServiceEnv } from 'fatedb/server'
 
 import { CONSOLE_HOSTNAME, DEFAULT_GRAPH_ID, resolveConsoleConfig } from './config.ts'
-import { authenticateConsoleRequest } from './console-access.ts'
+import { authenticateConsoleRequest, decodeConsoleConfig } from './console-access.ts'
 import FateDBWorker from './fatedb-worker.ts'
 
 const TEST_ACCESS_TEAM_DOMAIN = 'totto2727.cloudflareaccess.com'
@@ -203,31 +203,26 @@ describe('console and cloudflare access configuration', () => {
     }),
   )
 
-  it.live('allows loopback hosts and rejects non-loopback hosts in local-dev mode', () =>
+  it.live('classifies service tokens and human sessions via unified ConsoleBindingConfig and ctx.access', () =>
     Effect.gen(function* () {
-      const localDevConfig = {
-        bucket: 'fatedb-index',
-        clientId: 'console',
-        hostname: 'localhost',
-        mode: 'local-dev' as const,
-        name: 'fatedb',
-      }
-      const allowed = yield* authenticateConsoleRequest(
-        new Request('http://127.0.0.1:8787/api/graphs/g/transactions'),
-        localDevConfig,
-        undefined,
+      const config = Option.getOrThrow(
+        decodeConsoleConfig({
+          aud: TEST_ACCESS_AUD,
+          bucket: 'fatedb-index',
+          clientId: 'console',
+          hostname: CONSOLE_HOSTNAME,
+          name: 'fatedb',
+          teamDomain: TEST_ACCESS_TEAM_DOMAIN,
+        }),
       )
-      const refused = yield* authenticateConsoleRequest(
-        new Request('https://evil.example/api/graphs/g/transactions'),
-        localDevConfig,
-        undefined,
-      ).pipe(Effect.flip)
+      const serviceViewer = yield* authenticateConsoleRequest(config, createAccessContext(TEST_ACCESS_AUD, undefined))
+      const personViewer = yield* authenticateConsoleRequest(
+        config,
+        createAccessContext(TEST_ACCESS_AUD, { email: 'OWNER@totto2727.dev' }),
+      )
 
-      expect(allowed).toStrictEqual({ email: 'local@dev', kind: 'person' })
-      expect({ reason: refused.reason, status: refused.status }).toStrictEqual({
-        reason: 'Local dev console is restricted to loopback hosts',
-        status: HTTP_STATUS.FORBIDDEN,
-      })
+      expect(serviceViewer).toStrictEqual({ clientId: 'service-token', kind: 'service' })
+      expect(personViewer).toStrictEqual({ email: 'owner@totto2727.dev', kind: 'person' })
     }),
   )
 })

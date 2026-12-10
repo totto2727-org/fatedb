@@ -1,36 +1,32 @@
-import { ByteSize, Context, Effect, identity, Layer, Match, Predicate, Schema } from 'effect'
+import { ByteSize, Context, Effect, Layer, Match, Option, Predicate, Schema, String } from 'effect'
 import { HttpIncomingMessage, HttpRouter, HttpServerError, HttpServerRequest, HttpServerResponse } from 'effect/http'
 import { parseFactDrafts } from 'fatedb'
-import type { WriteFailure } from 'fatedb'
 import FateDBService, { ensureDevBootstrap } from 'fatedb/server'
 import type { GraphWriteOptions, ServiceEnv } from 'fatedb/server'
 
 import { WRITE_BRIDGE_CLIENT_ID } from './config.ts'
-import {
-  authenticateConsoleRequest,
-  isCrossSiteWrite,
-  isLoopbackHostname,
-  parseConsoleConfig,
-} from './console-access.ts'
+import { authenticateConsoleRequest, decodeConsoleConfig, isCrossSiteWrite } from './console-access.ts'
 import type { ConsoleBindingConfig } from './console-access.ts'
+import {
+  fromWriteFailure,
+  HTTP_STATUS,
+  jsonApiError,
+  plainTextError,
+  renderWriteBridgeError,
+} from './write-bridge-error.ts'
+import type { WriteBridgeError } from './write-bridge-error.ts'
 
 const MAX_TRANSACTION_FACTS = 1000
 const MAX_REQUEST_BYTES = 1_100_000
 
-const HTTP_STATUS = {
-  BAD_REQUEST: 400,
-  CONFLICT: 409,
-  FORBIDDEN: 403,
-  METHOD_NOT_ALLOWED: 405,
-  NOT_FOUND: 404,
-  OK: 200,
-  PAYLOAD_TOO_LARGE: 413,
-  SERVICE_UNAVAILABLE: 503,
-} as const
-
 const GraphPathParamsSchema = Schema.Struct({
   id: Schema.String,
 })
+
+const CreateGraphBodySchema = Schema.Struct({
+  partitions: Schema.optional(Schema.Finite),
+})
+const decodeCreateGraphJson = Schema.decodeEffect(Schema.fromJsonString(CreateGraphBodySchema))
 
 const TransactionBodySchema = Schema.Struct({
   clientRequestToken: Schema.optional(Schema.String),
@@ -51,81 +47,6 @@ export class FateDBWorkerContext extends Context.Service<FateDBWorkerContext, Fa
 
 export const maxRequestBodySizeLayer = Layer.succeed(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(MAX_REQUEST_BYTES))
 
-const plainTextResponse = (message: string, status: number): HttpServerResponse.HttpServerResponse =>
-  HttpServerResponse.text(`${message}\n`, {
-    headers: { 'cache-control': 'no-store' },
-    status,
-  })
-
-const jsonResponse = (
-  body: unknown,
-  status: number,
-  extraHeaders?: Record<string, string>,
-): HttpServerResponse.HttpServerResponse =>
-  HttpServerResponse.jsonUnsafe(body, {
-    headers: { 'cache-control': 'no-store', ...extraHeaders },
-    status,
-  })
-
-const jsonProblem = (input: {
-  allow?: string | undefined
-  kind?: string | undefined
-  message: string
-  offset?: number | undefined
-  path?: string | undefined
-  retryAfter?: number | undefined
-  status: number
-}): HttpServerResponse.HttpServerResponse => {
-  const extraHeaders: Record<string, string> = {
-    ...(Predicate.isNotNullish(input.allow) ? { allow: input.allow } : undefined),
-    ...(Predicate.isNotNullish(input.retryAfter) ? { 'retry-after': String(input.retryAfter) } : undefined),
-  }
-  return jsonResponse(
-    {
-      error: input.message,
-      ...(Predicate.isNotNullish(input.kind) ? { kind: input.kind } : undefined),
-      ...(Predicate.isNotNullish(input.path) ? { path: input.path } : undefined),
-      ...(Predicate.isNotNullish(input.offset) ? { offset: input.offset } : undefined),
-    },
-    input.status,
-    extraHeaders,
-  )
-}
-
-const mapWriteFailure = (failure: WriteFailure): HttpServerResponse.HttpServerResponse => {
-  switch (failure.kind) {
-    case 'invalid': {
-      return jsonProblem({
-        kind: failure.kind,
-        message: failure.message,
-        offset: failure.offset,
-        path: failure.path,
-        status: HTTP_STATUS.BAD_REQUEST,
-      })
-    }
-    case 'denied': {
-      return jsonProblem({ kind: failure.kind, message: failure.message, status: HTTP_STATUS.FORBIDDEN })
-    }
-    case 'conflict': {
-      return jsonProblem({ kind: failure.kind, message: failure.message, status: HTTP_STATUS.CONFLICT })
-    }
-    case 'too-large': {
-      return jsonProblem({ kind: failure.kind, message: failure.message, status: HTTP_STATUS.PAYLOAD_TOO_LARGE })
-    }
-    case 'unavailable': {
-      return jsonProblem({
-        kind: failure.kind,
-        message: failure.message,
-        retryAfter: failure.retryAfter,
-        status: HTTP_STATUS.SERVICE_UNAVAILABLE,
-      })
-    }
-    default: {
-      return failure satisfies never
-    }
-  }
-}
-
 const createServiceContext = (ctx: ExecutionContext, clientId: string): ExecutionContext =>
   new Proxy(ctx, {
     get(target, property, receiver): unknown {
@@ -140,66 +61,54 @@ const createServiceContext = (ctx: ExecutionContext, clientId: string): Executio
     },
   })
 
-const authorizeWriteBridge = Effect.gen(function* () {
-  const { ctx, env, rawRequest } = yield* FateDBWorkerContext
-  yield* Effect.promise(async () => ensureDevBootstrap(env))
+const authorizeWriteBridge: Effect.Effect<ConsoleBindingConfig, WriteBridgeError, FateDBWorkerContext> = Effect.gen(
+  function* () {
+    const { ctx, env, rawRequest } = yield* FateDBWorkerContext
+    yield* Effect.promise(async () => ensureDevBootstrap(env))
 
-  const config = parseConsoleConfig(env.CONSOLE)
-  if (Predicate.isNullish(config)) {
-    return yield* Effect.fail(plainTextResponse('Not found', HTTP_STATUS.NOT_FOUND))
-  }
+    const configOption = decodeConsoleConfig(env.CONSOLE)
+    if (Option.isNone(configOption)) {
+      return yield* Effect.fail(plainTextError(HTTP_STATUS.NOT_FOUND, 'Not found'))
+    }
+    const config = configOption.value
 
-  const url = new URL(rawRequest.url)
-  const hostAllowed = config.mode === 'local-dev' ? isLoopbackHostname(url.hostname) : url.hostname === config.hostname
-  if (!hostAllowed) {
-    return yield* Effect.fail(plainTextResponse('Not found', HTTP_STATUS.NOT_FOUND))
-  }
+    if (new URL(rawRequest.url).hostname !== config.hostname) {
+      return yield* Effect.fail(plainTextError(HTTP_STATUS.NOT_FOUND, 'Not found'))
+    }
 
-  const viewer = yield* authenticateConsoleRequest(rawRequest, config, ctx.access).pipe(
-    Effect.mapError((denied) => plainTextResponse(denied.reason, denied.status)),
-  )
-
-  if (config.mode === 'access' && viewer.kind !== 'service') {
-    return yield* Effect.fail(
-      plainTextResponse('HTTP writes require a Cloudflare Access service token', HTTP_STATUS.FORBIDDEN),
+    const viewer = yield* authenticateConsoleRequest(config, ctx.access).pipe(
+      Effect.mapError((denied) => plainTextError(denied.status, denied.reason)),
     )
-  }
 
-  if (isCrossSiteWrite(rawRequest)) {
-    return yield* Effect.fail(plainTextResponse('Cross-site writes are refused', HTTP_STATUS.FORBIDDEN))
-  }
+    if (viewer.kind !== 'service') {
+      return yield* Effect.fail(
+        plainTextError(HTTP_STATUS.FORBIDDEN, 'HTTP writes require a Cloudflare Access service token'),
+      )
+    }
 
-  return config
-})
+    if (isCrossSiteWrite(rawRequest)) {
+      return yield* Effect.fail(plainTextError(HTTP_STATUS.FORBIDDEN, 'Cross-site writes are refused'))
+    }
 
-const buildAppLocalConsoleEnv = (env: ServiceEnv, config: ConsoleBindingConfig): ServiceEnv => ({
-  ...env,
-  CONSOLE: {
-    bucket: config.bucket,
-    clientId: WRITE_BRIDGE_CLIENT_ID,
-    hostname: 'localhost',
-    mode: 'local-dev',
-    name: config.name,
+    return config
   },
-})
+)
 
-const mapBodyDecodeFailure = (
-  failure: HttpServerError.HttpServerError | Schema.SchemaError,
-): HttpServerResponse.HttpServerResponse => {
+const mapBodyDecodeFailure = (failure: HttpServerError.HttpServerError | Schema.SchemaError): WriteBridgeError => {
   if (HttpServerError.isHttpServerError(failure)) {
     const isTooLarge = Match.value(failure.reason).pipe(
       Match.tag('RequestParseError', (reason) => reason.reason === 'BodyTooLarge'),
       Match.orElse(() => false),
     )
     if (isTooLarge) {
-      return jsonProblem({
+      return jsonApiError({
         kind: 'too-large',
         message: `request body exceeds the ${MAX_REQUEST_BYTES}-byte limit`,
         status: HTTP_STATUS.PAYLOAD_TOO_LARGE,
       })
     }
   }
-  return jsonProblem({
+  return jsonApiError({
     kind: 'invalid',
     message: failure.message,
     status: HTTP_STATUS.BAD_REQUEST,
@@ -208,12 +117,12 @@ const mapBodyDecodeFailure = (
 
 const decodeGraphIdParam = HttpRouter.schemaPathParams(GraphPathParamsSchema).pipe(
   Effect.mapError((failure) =>
-    jsonProblem({ kind: 'invalid', message: failure.message, status: HTTP_STATUS.BAD_REQUEST }),
+    jsonApiError({ kind: 'invalid', message: failure.message, status: HTTP_STATUS.BAD_REQUEST }),
   ),
   Effect.flatMap(({ id }) =>
     Effect.try({
       catch: () =>
-        jsonProblem({
+        jsonApiError({
           kind: 'invalid',
           message: 'the path is not valid percent-encoding',
           status: HTTP_STATUS.BAD_REQUEST,
@@ -227,82 +136,116 @@ const decodeTransactionBody = HttpServerRequest.schemaBodyJson(TransactionBodySc
   Effect.mapError(mapBodyDecodeFailure),
 )
 
-const handleCreateGraph = Effect.gen(function* () {
-  const { ctx, env, rawRequest } = yield* FateDBWorkerContext
-  const config = yield* authorizeWriteBridge
-  const url = new URL(rawRequest.url)
-  const contentType = rawRequest.headers.get('content-type')
-  const internalRequest = new Request(`http://localhost${url.pathname}${url.search}`, {
-    body: rawRequest.body,
-    ...(Predicate.isNullish(contentType) ? undefined : { headers: { 'content-type': contentType } }),
-    method: 'PUT',
-  })
-  const response = yield* Effect.promise(async () =>
-    new FateDBService(ctx, buildAppLocalConsoleEnv(env, config)).fetch(internalRequest),
-  )
-  return HttpServerResponse.fromWeb(response)
-}).pipe(Effect.match({ onFailure: identity, onSuccess: identity }))
+const decodeOptionalCreateGraphBody = HttpServerRequest.HttpServerRequest.pipe(
+  Effect.flatMap((request) => request.text),
+  Effect.mapError(mapBodyDecodeFailure),
+  Effect.flatMap((text) => {
+    const trimmed = text.trim()
+    if (String.isEmpty(trimmed)) {
+      return Effect.succeed({ partitions: undefined })
+    }
+    return decodeCreateGraphJson(trimmed).pipe(Effect.mapError(mapBodyDecodeFailure))
+  }),
+)
 
-const handleTransact = Effect.gen(function* () {
-  const { ctx, env } = yield* FateDBWorkerContext
-  yield* authorizeWriteBridge
+const withErrorBoundary = <R>(
+  effect: Effect.Effect<HttpServerResponse.HttpServerResponse, WriteBridgeError, R>,
+): Effect.Effect<HttpServerResponse.HttpServerResponse, never, R> =>
+  effect.pipe(Effect.catchTag('WriteBridgeError', (failure) => Effect.succeed(renderWriteBridgeError(failure))))
 
-  const graphId = yield* decodeGraphIdParam
-  const body = yield* decodeTransactionBody
+const buildAppLocalConsoleEnv = (env: ServiceEnv, config: ConsoleBindingConfig): ServiceEnv => ({
+  ...env,
+  CONSOLE: {
+    bucket: config.bucket,
+    clientId: WRITE_BRIDGE_CLIENT_ID,
+    hostname: 'localhost',
+    mode: 'local-dev',
+    name: config.name,
+  },
+})
 
-  if (body.facts.length > MAX_TRANSACTION_FACTS) {
-    return yield* Effect.fail(
-      jsonProblem({
-        kind: 'too-large',
-        message: `a transaction cannot exceed ${MAX_TRANSACTION_FACTS} facts`,
-        status: HTTP_STATUS.PAYLOAD_TOO_LARGE,
-      }),
+const handleCreateGraph = withErrorBoundary(
+  Effect.gen(function* () {
+    const { ctx, env, rawRequest } = yield* FateDBWorkerContext
+    const config = yield* authorizeWriteBridge
+    const body = yield* decodeOptionalCreateGraphBody
+    const url = new URL(rawRequest.url)
+    const internalRequest = new Request(`http://localhost${url.pathname}${url.search}`, {
+      body: JSON.stringify(Predicate.isNullish(body.partitions) ? undefined : { partitions: body.partitions }),
+      headers: { 'content-type': 'application/json' },
+      method: 'PUT',
+    })
+    const response = yield* Effect.promise(async () =>
+      new FateDBService(ctx, buildAppLocalConsoleEnv(env, config)).fetch(internalRequest),
     )
-  }
+    return HttpServerResponse.fromWeb(response)
+  }),
+)
 
-  const parsedFacts = parseFactDrafts(body.facts)
-  if (!parsedFacts.ok) {
-    return yield* Effect.fail(
-      jsonProblem({
-        kind: 'invalid',
-        message: parsedFacts.error.message,
-        path: parsedFacts.error.path,
-        status: HTTP_STATUS.BAD_REQUEST,
-      }),
+const handleTransact = withErrorBoundary(
+  Effect.gen(function* () {
+    const { ctx, env } = yield* FateDBWorkerContext
+    yield* authorizeWriteBridge
+
+    const graphId = yield* decodeGraphIdParam
+    const body = yield* decodeTransactionBody
+
+    if (body.facts.length > MAX_TRANSACTION_FACTS) {
+      return yield* Effect.fail(
+        jsonApiError({
+          kind: 'too-large',
+          message: `a transaction cannot exceed ${MAX_TRANSACTION_FACTS} facts`,
+          status: HTTP_STATUS.PAYLOAD_TOO_LARGE,
+        }),
+      )
+    }
+
+    const parsedFacts = parseFactDrafts(body.facts)
+    if (!parsedFacts.ok) {
+      return yield* Effect.fail(
+        jsonApiError({
+          kind: 'invalid',
+          message: parsedFacts.error.message,
+          path: parsedFacts.error.path,
+          status: HTTP_STATUS.BAD_REQUEST,
+        }),
+      )
+    }
+
+    const writeOptions: GraphWriteOptions = {
+      ...(Predicate.isNotNullish(body.clientRequestToken)
+        ? { clientRequestToken: body.clientRequestToken }
+        : undefined),
+      ...(Predicate.isNotNullish(body.readToken) ? { readToken: body.readToken } : undefined),
+    }
+
+    const appService = new FateDBService(createServiceContext(ctx, WRITE_BRIDGE_CLIENT_ID), env)
+    const graph = yield* Effect.promise(async () => appService.getGraph({ graphId }))
+    const result = yield* Effect.promise(async () => graph.transact([...parsedFacts.value], writeOptions))
+
+    if (!result.ok) {
+      return yield* Effect.fail(fromWriteFailure(result.error))
+    }
+
+    return HttpServerResponse.jsonUnsafe(
+      {
+        readToken: result.value.readToken,
+        replayed: result.value.replayed,
+        txId: result.value.txId,
+      },
+      { headers: { 'cache-control': 'no-store' }, status: HTTP_STATUS.OK },
     )
-  }
+  }),
+)
 
-  const writeOptions: GraphWriteOptions = {
-    ...(Predicate.isNotNullish(body.clientRequestToken) ? { clientRequestToken: body.clientRequestToken } : undefined),
-    ...(Predicate.isNotNullish(body.readToken) ? { readToken: body.readToken } : undefined),
-  }
-
-  const appService = new FateDBService(createServiceContext(ctx, WRITE_BRIDGE_CLIENT_ID), env)
-  const graph = yield* Effect.promise(async () => appService.getGraph({ graphId }))
-  const result = yield* Effect.promise(async () => graph.transact([...parsedFacts.value], writeOptions))
-
-  if (!result.ok) {
-    return yield* Effect.fail(mapWriteFailure(result.error))
-  }
-
-  return jsonResponse(
-    {
-      readToken: result.value.readToken,
-      replayed: result.value.replayed,
-      txId: result.value.txId,
-    },
-    HTTP_STATUS.OK,
-  )
-}).pipe(Effect.match({ onFailure: identity, onSuccess: identity }))
-
-const handleTransactionsMethodNotAllowed = Effect.gen(function* () {
-  yield* authorizeWriteBridge
-  return jsonProblem({
-    allow: 'POST',
-    message: 'POST only',
-    status: HTTP_STATUS.METHOD_NOT_ALLOWED,
-  })
-}).pipe(Effect.match({ onFailure: identity, onSuccess: identity }))
+const handleTransactionsMethodNotAllowed = withErrorBoundary(
+  Effect.gen(function* () {
+    yield* authorizeWriteBridge
+    return yield* Effect.fail(
+      jsonApiError({ allow: 'POST', message: 'POST only', status: HTTP_STATUS.METHOD_NOT_ALLOWED }),
+    )
+  }),
+)
 
 const handleFallbackToSuper = Effect.gen(function* () {
   const { delegate, rawRequest } = yield* FateDBWorkerContext

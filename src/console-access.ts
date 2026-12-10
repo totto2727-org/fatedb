@@ -1,31 +1,42 @@
-import { Data, Effect, Predicate, Schema, String } from 'effect'
+import { Data, Effect, Option, Predicate, Schema } from 'effect'
 
-const TEAM_DOMAIN = /^[a-z0-9-]+\.cloudflareaccess\.com$/u
-const AUD = /^[a-f0-9]{64}$/u
-const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u
 const HTTP_UNAUTHORIZED = 401
 const HTTP_FORBIDDEN = 403
 
-const UnknownRecordSchema = Schema.Record(Schema.String, Schema.Unknown)
-export const isUnknownRecord = Schema.is(UnknownRecordSchema)
+const NonEmptyString = Schema.String.check(Schema.isNonEmpty())
+const HostnameSchema = Schema.String.check(
+  Schema.isPattern(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u),
+)
+const TeamDomainSchema = Schema.String.check(Schema.isPattern(/^[a-z0-9-]+\.cloudflareaccess\.com$/u))
+const AudSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))
 
-export type ConsoleBindingConfig =
-  | Readonly<{
-      bucket: string
-      clientId: string
-      hostname: string
-      mode: 'local-dev'
-      name: string
-    }>
-  | Readonly<{
-      aud: string
-      bucket: string
-      clientId: string
-      hostname: string
-      mode: 'access'
-      name: string
-      teamDomain: string
-    }>
+export const ConsoleBindingConfigSchema = Schema.Struct({
+  aud: AudSchema,
+  bucket: Schema.String,
+  clientId: Schema.String,
+  hostname: HostnameSchema,
+  name: Schema.String,
+  teamDomain: TeamDomainSchema,
+})
+
+export type ConsoleBindingConfig = typeof ConsoleBindingConfigSchema.Type
+
+const PersonIdentitySchema = Schema.Union([
+  Schema.Struct({ email: NonEmptyString }),
+  Schema.Struct({ user_uuid: NonEmptyString }),
+])
+
+const ServiceTokenIdentitySchema = Schema.Union([
+  Schema.Struct({ service_token_id: NonEmptyString }),
+  Schema.Struct({ common_name: NonEmptyString }),
+  Schema.Struct({ service_token_status: Schema.Literal(true) }),
+])
+
+const decodePersonIdentity = Schema.decodeUnknownOption(PersonIdentitySchema)
+const decodeServiceTokenIdentity = Schema.decodeUnknownOption(ServiceTokenIdentitySchema)
+
+export const isUnknownRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown))
+export const decodeConsoleConfig = Schema.decodeUnknownOption(ConsoleBindingConfigSchema)
 
 export type ConsoleViewer =
   | Readonly<{ email: string; kind: 'person' }>
@@ -36,54 +47,14 @@ export class ConsoleAccessDeniedError extends Data.TaggedError('ConsoleAccessDen
   status: typeof HTTP_UNAUTHORIZED | typeof HTTP_FORBIDDEN
 }> {}
 
-export const isLoopbackHostname = (hostname: string): boolean =>
-  hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1'
-
-const parseLocalDevConsoleConfig = (input: Record<string, unknown>): ConsoleBindingConfig | undefined => {
-  const { bucket, clientId, hostname, name } = input
-  const devHost = Predicate.isNullish(hostname) ? 'localhost' : hostname
-  if (
-    !Predicate.isString(devHost) ||
-    !isLoopbackHostname(devHost) ||
-    !Predicate.isString(clientId) ||
-    !Predicate.isString(name) ||
-    !Predicate.isString(bucket)
-  ) {
-    return undefined
+const extractServiceClientId = (identity: typeof ServiceTokenIdentitySchema.Type): string => {
+  if ('service_token_id' in identity) {
+    return identity.service_token_id
   }
-  return { bucket, clientId, hostname: devHost, mode: 'local-dev', name }
-}
-
-export const parseConsoleConfig = (input: unknown): ConsoleBindingConfig | undefined => {
-  if (!isUnknownRecord(input)) {
-    return undefined
+  if ('common_name' in identity) {
+    return identity.common_name
   }
-
-  const { aud, bucket, clientId, hostname, mode, name, teamDomain } = input
-
-  if (mode === 'local-dev') {
-    return parseLocalDevConsoleConfig(input)
-  }
-
-  if (Predicate.isNotNullish(mode) && mode !== 'access') {
-    return undefined
-  }
-
-  if (
-    !Predicate.isString(hostname) ||
-    !HOSTNAME.test(hostname) ||
-    !Predicate.isString(teamDomain) ||
-    !TEAM_DOMAIN.test(teamDomain) ||
-    !Predicate.isString(aud) ||
-    !AUD.test(aud) ||
-    !Predicate.isString(clientId) ||
-    !Predicate.isString(name) ||
-    !Predicate.isString(bucket)
-  ) {
-    return undefined
-  }
-
-  return { aud, bucket, clientId, hostname, mode: 'access', name, teamDomain }
+  return 'service-token'
 }
 
 const classifyAccessIdentity = (
@@ -95,26 +66,15 @@ const classifyAccessIdentity = (
     return Effect.succeed({ clientId: 'service-token', kind: 'service' })
   }
 
-  const { email, user_uuid: userUuid } = identity
-  if (Predicate.isString(email) && String.isNonEmpty(email)) {
-    return Effect.succeed({ email: email.toLowerCase(), kind: 'person' })
-  }
-  if (Predicate.isString(userUuid) && String.isNonEmpty(userUuid)) {
-    return Effect.succeed({ email: userUuid, kind: 'person' })
+  const person = decodePersonIdentity(identity)
+  if (Option.isSome(person)) {
+    const label = 'email' in person.value ? person.value.email.toLowerCase() : person.value.user_uuid
+    return Effect.succeed({ email: label, kind: 'person' })
   }
 
-  const serviceTokenId = identity['service_token_id']
-  if (Predicate.isString(serviceTokenId) && String.isNonEmpty(serviceTokenId)) {
-    return Effect.succeed({ clientId: serviceTokenId, kind: 'service' })
-  }
-
-  const commonName = identity['common_name']
-  if (Predicate.isString(commonName) && String.isNonEmpty(commonName)) {
-    return Effect.succeed({ clientId: commonName, kind: 'service' })
-  }
-
-  if (identity['service_token_status'] === true) {
-    return Effect.succeed({ clientId: 'service-token', kind: 'service' })
+  const service = decodeServiceTokenIdentity(identity)
+  if (Option.isSome(service)) {
+    return Effect.succeed({ clientId: extractServiceClientId(service.value), kind: 'service' })
   }
 
   return Effect.fail(
@@ -122,27 +82,14 @@ const classifyAccessIdentity = (
   )
 }
 
-// Verifies a request using Cloudflare Workers native `ctx.access` (or loopback-only
-// `local-dev` mode). Rejects requests without `ctx.access` (401) or with a mismatched
-// Access application AUD (403), and classifies human sessions vs Service Tokens.
+// Verifies a request using Cloudflare Workers native `ctx.access`. Rejects requests without
+// `ctx.access` (401) or with a mismatched Access application AUD (403), and classifies human
+// Sessions vs Service Tokens.
 export const authenticateConsoleRequest = (
-  request: Request,
   config: ConsoleBindingConfig,
   access: CloudflareAccessContext | undefined,
 ): Effect.Effect<ConsoleViewer, ConsoleAccessDeniedError> =>
   Effect.gen(function* () {
-    if (config.mode === 'local-dev') {
-      if (!isLoopbackHostname(new URL(request.url).hostname)) {
-        return yield* Effect.fail(
-          new ConsoleAccessDeniedError({
-            reason: 'Local dev console is restricted to loopback hosts',
-            status: HTTP_FORBIDDEN,
-          }),
-        )
-      }
-      return { email: 'local@dev', kind: 'person' }
-    }
-
     if (Predicate.isNullish(access)) {
       return yield* Effect.fail(
         new ConsoleAccessDeniedError({ reason: 'Sign in through Cloudflare Access first', status: HTTP_UNAUTHORIZED }),

@@ -6,8 +6,8 @@ A self-hosted [FateDB](https://github.com/leostera/fatedb) (`0.12.0`) semantic g
 
 - `cloudflare.config.ts`: FateDB Worker instance definition (`fatedb({ name, entrypoint, grants, console })`).
 - `src/fatedb-worker.ts`: Thin `FateDBService` subclass wiring Effect `HttpRouter` (`src/write-bridge.ts`) into `fetch` via `Layer.provideMerge` and `HttpEffect.toWebHandler`.
-- `src/write-bridge.ts`: Declarative Effect `HttpRouter` + `Schema` routes for the temporary service-token-only HTTP write bridge (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions` under `app` permissions) and fallback delegation to `super.fetch`.
-- `src/console-access.ts`: Cloudflare Workers native `ctx.access` verification (`aud` matching and Service Token vs human session classification via `ctx.access.getIdentity()`), hostname check, `local-dev` loopback guard, and cross-site write protection.
+- `src/write-bridge.ts` & `src/write-bridge-error.ts`: Declarative Effect `HttpRouter` + `Schema` routes and `Data.TaggedError` mapping for the temporary service-token-only HTTP write bridge (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions` under `app` permissions) and fallback delegation to `super.fetch`.
+- `src/console-access.ts`: Unified Effect `Schema` for console binding config, Cloudflare Workers native `ctx.access` verification (`aud` matching and Service Token vs human session classification via `ctx.access.getIdentity()`), and cross-site write protection.
 - `src/config.ts`: Instance name, default graph grants (`app: { '*': ['read', 'write'] }`, `console: { '*': ['read'] }`), and Cloudflare Access / custom domain resolver (`resolveConsoleConfig`).
 - `vite.config.ts` / `vitest.config.ts`: Vite+ toolchain (`@totto2727/oxlint/preset/application`), `fatedb/vite`, and `fatedb/vitest` smoke tests.
 
@@ -50,8 +50,7 @@ In PR CI and local builds, `CLOUDFLARE_ACCESS_TEAM_DOMAIN` and `CLOUDFLARE_ACCES
   - `POST https://fatedb.totto2727.dev/api/graphs/:id/transactions` (fact writes under `app` permissions)
 - Authentication & Authorization:
   - Uses Cloudflare Workers native `ctx.access` (`ctx.access.aud` matched against `CONSOLE.aud` and `await ctx.access.getIdentity()`), console `hostname` validation, and cross-site write (`Origin` / `Sec-Fetch-Site`) rejection. Requests without `ctx.access` are refused with `401`.
-  - In production `access` mode, only Cloudflare Access Service Tokens (`non_identity` / `viewer.kind === 'service'`) are permitted to call write endpoints; human browser sessions (`viewer.kind === 'person'`) are rejected with `403`.
-  - In `local-dev` mode, access is restricted to loopback hosts.
+  - Only Cloudflare Access Service Tokens (`non_identity` / `viewer.kind === 'service'`) are permitted to call write endpoints; human browser sessions (`viewer.kind === 'person'`) are rejected with `403`. Local development and tests exercise the same `ConsoleBindingConfig` and `ctx.access` path (e.g. via `access.dev` or test fixtures) without environment branching in business logic.
 - Transaction request body (JSON, up to 1,000 facts / 1 MB): `{ facts: FactInput[], clientRequestToken?: string, readToken?: string }`
 - Transaction responses:
   - `200 OK`: `{ txId, readToken, replayed }`
