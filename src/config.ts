@@ -4,9 +4,12 @@ import type { ConsoleOptions, GraphGrants } from 'fatedb/cloudflare'
 export const FATEDB_WORKER_NAME = 'fatedb'
 export const CONSOLE_HOSTNAME = 'fatedb.totto2727.dev'
 export const DEFAULT_GRAPH_ID = 'default'
+export const WRITE_BRIDGE_CLIENT_ID = 'app'
 
 export const defaultGrants: GraphGrants = {
-  app: { [DEFAULT_GRAPH_ID]: ['read', 'write'] },
+  // Grant `app` read/write across all graphs for Workers RPC and the temporary
+  // Service-token-only HTTP write bridge (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions`).
+  app: { '*': ['read', 'write'] },
   console: { '*': ['read'] },
 }
 
