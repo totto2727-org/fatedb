@@ -1,9 +1,6 @@
 // FateDB instance Worker entrypoint.
-// Re-exports the Durable Objects and helpers from `fatedb/server`, and extends
-// `FateDBService` with an Effect HTTP (`HttpRouter` + `Schema`) temporary
-// Service-token-only write bridge (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions`)
-// Executing as `app` while keeping `console` read-only until upstream FateDB adds
-// HTTP write support (RFD0012 Open).
+// Re-exports the Durable Objects, helpers, and `InternalProxyEntrypoint` for account-local Service Bindings.
+// Extends `FateDBService` with an Effect HTTP temporary Service-token-only write bridge on the default entrypoint.
 import { Array, Effect, Layer } from 'effect'
 import { HttpEffect, HttpRouter } from 'effect/http'
 import FateDBService from 'fatedb/server'
@@ -21,6 +18,7 @@ export {
   FateTelemetryDO,
   Graph,
 } from 'fatedb/server'
+export { InternalProxyEntrypoint } from './internal-proxy-entrypoint.ts'
 
 const hasServiceBindingProps = (props: unknown): boolean =>
   isUnknownRecord(props) && Array.isArrayNonEmpty(Object.keys(props))

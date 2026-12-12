@@ -4,7 +4,7 @@ import { parseFactDrafts } from 'fatedb'
 import FateDBService, { ensureDevBootstrap } from 'fatedb/server'
 import type { GraphWriteOptions, ServiceEnv } from 'fatedb/server'
 
-import { WRITE_BRIDGE_CLIENT_ID } from './config.ts'
+import { FATEDB_WORKER_NAME, WRITE_BRIDGE_CLIENT_ID } from './config.ts'
 import { authenticateConsoleRequest, decodeConsoleConfig, isCrossSiteWrite, isUnknownRecord } from './console-access.ts'
 import {
   fromWriteFailure,
@@ -85,14 +85,77 @@ const withErrorBoundary = <R>(
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, never, R> =>
   effect.pipe(Effect.catchTag('WriteBridgeError', (failure) => Effect.succeed(renderWriteBridgeError(failure))))
 
+const DEFAULT_CONSOLE_BUCKET = 'fatedb-index'
+
 const buildAppConsoleEnv = (env: ServiceEnv): ServiceEnv => ({
   ...env,
   CONSOLE: {
+    bucket: DEFAULT_CONSOLE_BUCKET,
+    name: FATEDB_WORKER_NAME,
     ...(isUnknownRecord(env.CONSOLE) ? env.CONSOLE : undefined),
     clientId: WRITE_BRIDGE_CLIENT_ID,
     hostname: 'localhost',
     mode: 'local-dev',
   },
+})
+
+const toInternalLocalhostRequest = (rawRequest: Request): Request => {
+  const url = new URL(rawRequest.url)
+  return new Request(`http://localhost${url.pathname}${url.search}`, rawRequest)
+}
+
+const executeTransact: Effect.Effect<
+  HttpServerResponse.HttpServerResponse,
+  WriteBridgeError,
+  FateDBWorkerContext | HttpRouter.RouteContext | HttpServerRequest.HttpServerRequest
+> = Effect.gen(function* () {
+  const { ctx, env } = yield* FateDBWorkerContext
+  yield* Effect.promise(async () => ensureDevBootstrap(env))
+
+  const { id } = yield* HttpRouter.schemaPathParams(GraphPathParamsSchema).pipe(
+    Effect.mapError((failure) =>
+      jsonApiError({ kind: 'invalid', message: failure.message, status: HTTP_STATUS.BAD_REQUEST }),
+    ),
+  )
+  const body = yield* HttpServerRequest.schemaBodyJson(TransactionBodySchema).pipe(
+    Effect.mapError((failure) =>
+      jsonApiError({ kind: 'invalid', message: failure.message, status: HTTP_STATUS.BAD_REQUEST }),
+    ),
+  )
+
+  const parsedFacts = parseFactDrafts(body.facts)
+  if (!parsedFacts.ok) {
+    return yield* Effect.fail(
+      jsonApiError({
+        kind: 'invalid',
+        message: parsedFacts.error.message,
+        path: parsedFacts.error.path,
+        status: HTTP_STATUS.BAD_REQUEST,
+      }),
+    )
+  }
+
+  const writeOptions: GraphWriteOptions = {
+    ...(Predicate.isNotNullish(body.clientRequestToken) ? { clientRequestToken: body.clientRequestToken } : undefined),
+    ...(Predicate.isNotNullish(body.readToken) ? { readToken: body.readToken } : undefined),
+  }
+
+  const appService = new FateDBService(createServiceContext(ctx, WRITE_BRIDGE_CLIENT_ID), env)
+  const graph = yield* Effect.promise(async () => appService.getGraph({ graphId: id }))
+  const result = yield* Effect.promise(async () => graph.transact([...parsedFacts.value], writeOptions))
+
+  if (!result.ok) {
+    return yield* Effect.fail(fromWriteFailure(result.error))
+  }
+
+  return HttpServerResponse.jsonUnsafe(
+    {
+      readToken: result.value.readToken,
+      replayed: result.value.replayed,
+      txId: result.value.txId,
+    },
+    { headers: { 'cache-control': 'no-store' }, status: HTTP_STATUS.OK },
+  )
 })
 
 const handleCreateGraph = withErrorBoundary(
@@ -115,55 +178,8 @@ const handleCreateGraph = withErrorBoundary(
 
 const handleTransact = withErrorBoundary(
   Effect.gen(function* () {
-    const { ctx, env } = yield* FateDBWorkerContext
     yield* authorizeWriteBridge
-
-    const { id } = yield* HttpRouter.schemaPathParams(GraphPathParamsSchema).pipe(
-      Effect.mapError((failure) =>
-        jsonApiError({ kind: 'invalid', message: failure.message, status: HTTP_STATUS.BAD_REQUEST }),
-      ),
-    )
-    const body = yield* HttpServerRequest.schemaBodyJson(TransactionBodySchema).pipe(
-      Effect.mapError((failure) =>
-        jsonApiError({ kind: 'invalid', message: failure.message, status: HTTP_STATUS.BAD_REQUEST }),
-      ),
-    )
-
-    const parsedFacts = parseFactDrafts(body.facts)
-    if (!parsedFacts.ok) {
-      return yield* Effect.fail(
-        jsonApiError({
-          kind: 'invalid',
-          message: parsedFacts.error.message,
-          path: parsedFacts.error.path,
-          status: HTTP_STATUS.BAD_REQUEST,
-        }),
-      )
-    }
-
-    const writeOptions: GraphWriteOptions = {
-      ...(Predicate.isNotNullish(body.clientRequestToken)
-        ? { clientRequestToken: body.clientRequestToken }
-        : undefined),
-      ...(Predicate.isNotNullish(body.readToken) ? { readToken: body.readToken } : undefined),
-    }
-
-    const appService = new FateDBService(createServiceContext(ctx, WRITE_BRIDGE_CLIENT_ID), env)
-    const graph = yield* Effect.promise(async () => appService.getGraph({ graphId: id }))
-    const result = yield* Effect.promise(async () => graph.transact([...parsedFacts.value], writeOptions))
-
-    if (!result.ok) {
-      return yield* Effect.fail(fromWriteFailure(result.error))
-    }
-
-    return HttpServerResponse.jsonUnsafe(
-      {
-        readToken: result.value.readToken,
-        replayed: result.value.replayed,
-        txId: result.value.txId,
-      },
-      { headers: { 'cache-control': 'no-store' }, status: HTTP_STATUS.OK },
-    )
+    return yield* executeTransact
   }),
 )
 
@@ -175,6 +191,21 @@ const handleTransactionsMethodNotAllowed = withErrorBoundary(
     )
   }),
 )
+
+const handleInternalTransact = withErrorBoundary(executeTransact)
+
+const handleInternalTransactionsMethodNotAllowed = withErrorBoundary(
+  Effect.fail(jsonApiError({ allow: 'POST', message: 'POST only', status: HTTP_STATUS.METHOD_NOT_ALLOWED })),
+)
+
+const handleInternalFallback = Effect.gen(function* () {
+  const { ctx, env, rawRequest } = yield* FateDBWorkerContext
+  yield* Effect.promise(async () => ensureDevBootstrap(env))
+  const response = yield* Effect.promise(async () =>
+    new FateDBService(ctx, buildAppConsoleEnv(env)).fetch(toInternalLocalhostRequest(rawRequest)),
+  )
+  return HttpServerResponse.fromWeb(response)
+})
 
 const handleFallbackToSuper = Effect.gen(function* () {
   const { delegate, rawRequest } = yield* FateDBWorkerContext
@@ -191,4 +222,16 @@ export const WriteBridgeRoutes = HttpRouter.addAll([
   HttpRouter.route('DELETE', '/api/graphs/:id/transactions', handleTransactionsMethodNotAllowed),
   HttpRouter.route('OPTIONS', '/api/graphs/:id/transactions', handleTransactionsMethodNotAllowed),
   HttpRouter.route('*', '*', handleFallbackToSuper),
+])
+
+// Internal Service Binding routes for trusted account-local callers (e.g. auth-proxy).
+// Not reachable over public internet routes because InternalProxyEntrypoint is a named WorkerEntrypoint.
+export const InternalProxyRoutes = HttpRouter.addAll([
+  HttpRouter.route('POST', '/api/graphs/:id/transactions', handleInternalTransact),
+  HttpRouter.route('GET', '/api/graphs/:id/transactions', handleInternalTransactionsMethodNotAllowed),
+  HttpRouter.route('PUT', '/api/graphs/:id/transactions', handleInternalTransactionsMethodNotAllowed),
+  HttpRouter.route('PATCH', '/api/graphs/:id/transactions', handleInternalTransactionsMethodNotAllowed),
+  HttpRouter.route('DELETE', '/api/graphs/:id/transactions', handleInternalTransactionsMethodNotAllowed),
+  HttpRouter.route('OPTIONS', '/api/graphs/:id/transactions', handleInternalTransactionsMethodNotAllowed),
+  HttpRouter.route('*', '*', handleInternalFallback),
 ])
