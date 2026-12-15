@@ -12,12 +12,12 @@ export {
   CodemodeApi,
   ensureDevBootstrap,
   FateGraphControlDO,
-  FateIndexShardDO,
   FatePartitionDO,
   FateProjectionDO,
   FateTelemetryDO,
   Graph,
 } from 'fatedb/server'
+export { FateIndexShardDO } from './index-shard-do.ts'
 export { InternalProxyEntrypoint } from './internal-proxy-entrypoint.ts'
 
 const hasServiceBindingProps = (props: unknown): boolean =>

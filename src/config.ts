@@ -1,5 +1,5 @@
 import { Data, Option, Predicate, String } from 'effect'
-import type { ConsoleOptions, GraphGrants } from 'fatedb/cloudflare'
+import type { ConsoleOptions, FateDBOptions, GraphGrants } from 'fatedb/cloudflare'
 
 export const FATEDB_WORKER_NAME = 'fatedb'
 export const CONSOLE_HOSTNAME = 'fatedb.totto2727.dev'
@@ -11,6 +11,21 @@ export const defaultGrants: GraphGrants = {
   // Service-token-only HTTP write bridge (`PUT /api/graphs/:id`, `POST /api/graphs/:id/transactions`).
   app: { '*': ['read', 'write'] },
   console: { '*': ['read'] },
+}
+
+const FULL_SAMPLE_RATE = 1
+
+// Keep structured console.error/console.info logs and uncaught exceptions at 100%.
+// Disable per-invocation logs so routine Durable Object alarms and RPCs do not flood Workers Observability.
+export const defaultObservability: NonNullable<FateDBOptions['observability']> = {
+  enabled: true,
+  headSamplingRate: FULL_SAMPLE_RATE,
+  logs: {
+    enabled: true,
+    headSamplingRate: FULL_SAMPLE_RATE,
+    invocationLogs: false,
+    persist: true,
+  },
 }
 
 export class ConsoleAccessConfigError extends Data.TaggedError('ConsoleAccessConfigError')<{
