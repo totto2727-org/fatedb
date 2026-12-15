@@ -11,11 +11,6 @@ export default defineConfig({
         experimental: {
           newConfig: { configPath: './src/cloudflare.test.config.ts' },
         },
-        miniflare: {
-          durableObjects: {
-            LOCAL_SHARDS: { className: 'FateIndexShardDO', useSQLite: true },
-          },
-        },
       },
       grants: defaultGrants,
       name: FATEDB_WORKER_NAME,
