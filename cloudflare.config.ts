@@ -5,7 +5,7 @@ import { defineConfig } from 'cf/config'
 import { Option } from 'effect'
 import { fatedb } from 'fatedb/cloudflare'
 
-import { defaultGrants, defaultObservability, FATEDB_WORKER_NAME, resolveConsoleConfig } from './src/config.ts'
+import { defaultGrants, FATEDB_WORKER_NAME, resolveConsoleConfig } from './src/config.ts'
 import * as entrypoint from './src/fatedb-worker.ts' with { type: 'cf-worker' }
 
 const consoleConfig = resolveConsoleConfig(env)
@@ -13,7 +13,6 @@ const baseOptions = {
   entrypoint,
   grants: defaultGrants,
   name: FATEDB_WORKER_NAME,
-  observability: defaultObservability,
 }
 
 // oxlint-disable-next-line import/no-default-export -- Cloudflare CLI loads the default export.
